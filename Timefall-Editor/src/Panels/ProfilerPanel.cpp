@@ -10,16 +10,22 @@
 
 #include "Platform/Vulkan/GPUMemoryTracker.h"
 
-
 #include <imgui/imgui.h>
 
 #include <algorithm>
+#include <format>
+#include <string>
 
 namespace Timefall
 {
 	static float ToMB(uint64_t bytes)
 	{
 		return (float)bytes / (1024.0f * 1024.0f);
+	}
+
+	static float ToGB(uint64_t bytes)
+	{
+		return (float)bytes / (1024.0f * 1024.0f * 1024.0f);
 	}
 
 	void ProfilerPanel::OnImGuiRender()
@@ -94,7 +100,23 @@ namespace Timefall
 		{
 			ImGui::Text("RAM (working set): %.1f MB", ToMB(PerformanceStats::GetWorkingSetBytes()));
 			ImGui::Separator();
-			ImGui::Text("VRAM tracked: %.1f MB", ToMB(GPUMemoryTracker::GetTotalBytes()));
+
+			uint64_t vramUsed = 0, vramBudget = 0;
+			GPUMemoryTracker::GetVramBudget(vramUsed, vramBudget);
+			const bool overBudget = vramUsed > vramBudget;
+			const float vramFraction = vramBudget > 0 ? std::min((float)((double)vramUsed / (double)vramBudget), 1.0f) : 0.0f;
+			const std::string vramLabel = std::format("VRAM: {:.2f} / {:.2f} GB budget", ToGB(vramUsed), ToGB(vramBudget));
+
+			if (overBudget)
+				ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(0.85f, 0.2f, 0.2f, 1.0f));
+			ImGui::ProgressBar(vramFraction, ImVec2(-1.0f, 0.0f), vramLabel.c_str());
+			if (overBudget)
+				ImGui::PopStyleColor();
+
+			ImGui::Text("Spilled to system RAM: %u allocations, %.1f MB", GPUMemoryTracker::GetSpilledCount(),
+				ToMB(GPUMemoryTracker::GetSpilledBytes()));
+			ImGui::Separator();
+			ImGui::Text("GPU allocations: %.1f MB", ToMB(GPUMemoryTracker::GetTotalBytes()));
 			ImGui::Text("  Textures: %.1f MB", ToMB(GPUMemoryTracker::GetBytes(GPUMemCategory::Textures)));
 			ImGui::Text("  Buffers: %.1f MB", ToMB(GPUMemoryTracker::GetBytes(GPUMemCategory::Buffers)));
 			ImGui::Text("  Framebuffers: %.1f MB", ToMB(GPUMemoryTracker::GetBytes(GPUMemCategory::Framebuffers)));

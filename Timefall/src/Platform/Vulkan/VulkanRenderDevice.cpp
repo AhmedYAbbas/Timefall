@@ -13,6 +13,7 @@
 #include "Platform/Vulkan/VulkanRHIImpl.h"
 #include "Platform/Vulkan/VulkanSamplerCache.h"
 #include "Platform/Vulkan/VulkanBindings.h"
+#include "Platform/Vulkan/GPUMemoryTracker.h"
 
 #include "Timefall/Renderer/GPUProfiler.h"
 
@@ -39,7 +40,8 @@ namespace Timefall::RHI
 	}
 
 	static void TransitionImage(vk::CommandBuffer cmd, vk::Image image, vk::ImageLayout oldLayout, vk::ImageLayout newLayout,
-		vk::PipelineStageFlags2 srcStage, vk::AccessFlags2 srcAccess, vk::PipelineStageFlags2 dstStage, vk::AccessFlags2 dstAccess, vk::ImageSubresourceRange range = WholeImage())
+		vk::PipelineStageFlags2 srcStage, vk::AccessFlags2 srcAccess, vk::PipelineStageFlags2 dstStage, vk::AccessFlags2 dstAccess,
+		vk::ImageSubresourceRange range = WholeImage())
 	{
 		const vk::ImageMemoryBarrier2 barrier{.srcStageMask = srcStage,
 			.srcAccessMask = srcAccess,
@@ -70,14 +72,14 @@ namespace Timefall::RHI
 				return {vk::PipelineStageFlagBits2::eAllTransfer, vk::AccessFlagBits2::eTransferRead};
 			case vk::ImageLayout::eTransferDstOptimal:
 				return {vk::PipelineStageFlagBits2::eAllTransfer, vk::AccessFlagBits2::eTransferWrite};
-			default:
-				return {vk::PipelineStageFlagBits2::eTopOfPipe, vk::AccessFlagBits2::eNone};
+			default: return {vk::PipelineStageFlagBits2::eTopOfPipe, vk::AccessFlagBits2::eNone};
 		}
 	}
 
 	static vk::AttachmentLoadOp ToVkLoadOp(LoadOp op)
 	{
-		return op == LoadOp::Clear ? vk::AttachmentLoadOp::eClear : op == LoadOp::Load ? vk::AttachmentLoadOp::eLoad
+		return op == LoadOp::Clear ? vk::AttachmentLoadOp::eClear
+			: op == LoadOp::Load   ? vk::AttachmentLoadOp::eLoad
 								   : vk::AttachmentLoadOp::eDontCare;
 	}
 
@@ -116,7 +118,8 @@ namespace Timefall::RHI
 
 				const vk::ImageSubresourceRange range{attachment.Aspect, desc.Mip, 1, desc.Layer, viewCount};
 
-				const vk::ImageLayout oldLayout = target.Load == LoadOp::Load ? attachment.LayoutAt(desc.Mip, desc.Layer) : vk::ImageLayout::eUndefined;
+				const vk::ImageLayout oldLayout =
+					target.Load == LoadOp::Load ? attachment.LayoutAt(desc.Mip, desc.Layer) : vk::ImageLayout::eUndefined;
 
 				TransitionImage(m_Impl->Cmd, attachment.Image, oldLayout, vk::ImageLayout::eColorAttachmentOptimal,
 					vk::PipelineStageFlagBits2::eFragmentShader, vk::AccessFlagBits2::eShaderSampledRead,
@@ -132,7 +135,8 @@ namespace Timefall::RHI
 					colorClears[i].color.float32 =
 						std::array{target.ClearValue[0], target.ClearValue[1], target.ClearValue[2], target.ClearValue[3]};
 
-				colorInfos[i] = {.imageView = viewCount > 1 ? attachment.SubresourceArrayView(desc.Mip, desc.Layer, viewCount) : attachment.SubresourceView(desc.Mip, desc.Layer),
+				colorInfos[i] = {.imageView = viewCount > 1 ? attachment.SubresourceArrayView(desc.Mip, desc.Layer, viewCount)
+															: attachment.SubresourceView(desc.Mip, desc.Layer),
 					.imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
 					.loadOp = ToVkLoadOp(target.Load),
 					.storeOp = ToVkStoreOp(target.Store),
@@ -180,10 +184,10 @@ namespace Timefall::RHI
 			const bool fromShaderRead = attachment.LayoutAt(desc.Mip, desc.Layer) == vk::ImageLayout::eShaderReadOnlyOptimal;
 
 			TransitionImage(m_Impl->Cmd, attachment.Image, oldLayout, vk::ImageLayout::eDepthAttachmentOptimal,
-				fromShaderRead ? vk::PipelineStageFlagBits2::eFragmentShader : vk::PipelineStageFlagBits2::eLateFragmentTests, fromShaderRead ? vk::AccessFlagBits2::eShaderSampledRead : vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
+				fromShaderRead ? vk::PipelineStageFlagBits2::eFragmentShader : vk::PipelineStageFlagBits2::eLateFragmentTests,
+				fromShaderRead ? vk::AccessFlagBits2::eShaderSampledRead : vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
 				vk::PipelineStageFlagBits2::eEarlyFragmentTests,
-				vk::AccessFlagBits2::eDepthStencilAttachmentWrite | vk::AccessFlagBits2::eDepthStencilAttachmentRead,
-				range);
+				vk::AccessFlagBits2::eDepthStencilAttachmentWrite | vk::AccessFlagBits2::eDepthStencilAttachmentRead, range);
 
 			for (uint32_t layer = 0; layer < viewCount; layer++)
 				attachment.LayoutAt(desc.Mip, desc.Layer + layer) = vk::ImageLayout::eDepthAttachmentOptimal;
@@ -191,7 +195,8 @@ namespace Timefall::RHI
 			vk::ClearValue depthClear{};
 			depthClear.depthStencil = vk::ClearDepthStencilValue{.depth = desc.Depth.ClearDepth, .stencil = 0};
 
-			depthInfo = {.imageView = viewCount > 1 ? attachment.SubresourceArrayView(desc.Mip, desc.Layer, viewCount) : attachment.SubresourceView(desc.Mip, desc.Layer),
+			depthInfo = {.imageView = viewCount > 1 ? attachment.SubresourceArrayView(desc.Mip, desc.Layer, viewCount)
+													: attachment.SubresourceView(desc.Mip, desc.Layer),
 				.imageLayout = vk::ImageLayout::eDepthAttachmentOptimal,
 				.loadOp = ToVkLoadOp(desc.Depth.Load),
 				.storeOp = ToVkStoreOp(desc.Depth.Store),
@@ -199,7 +204,12 @@ namespace Timefall::RHI
 		}
 
 		const uint32_t passViewCount = std::max(1u, desc.ViewCount);
-		m_Impl->Cmd.beginRendering({.renderArea = {{0, 0}, extent}, .layerCount = passViewCount, .viewMask = passViewCount > 1 ? (1u << passViewCount) - 1u : 0u, .colorAttachmentCount = colorCount, .pColorAttachments = colorInfos, .pDepthAttachment = hasDepth ? &depthInfo : nullptr});
+		m_Impl->Cmd.beginRendering({.renderArea = {{0, 0}, extent},
+			.layerCount = passViewCount,
+			.viewMask = passViewCount > 1 ? (1u << passViewCount) - 1u : 0u,
+			.colorAttachmentCount = colorCount,
+			.pColorAttachments = colorInfos,
+			.pDepthAttachment = hasDepth ? &depthInfo : nullptr});
 
 		m_Impl->InPass = true;
 		m_Impl->PassTarget = desc.Target;
@@ -226,9 +236,9 @@ namespace Timefall::RHI
 				const vk::ImageSubresourceRange range{attachment.Aspect, m_Impl->PassMip, 1, m_Impl->PassLayer, m_Impl->PassViewCount};
 
 				TransitionImage(m_Impl->Cmd, attachment.Image, attachment.LayoutAt(m_Impl->PassMip, m_Impl->PassLayer),
-					vk::ImageLayout::eShaderReadOnlyOptimal,
-					vk::PipelineStageFlagBits2::eColorAttachmentOutput, vk::AccessFlagBits2::eColorAttachmentWrite,
-					vk::PipelineStageFlagBits2::eFragmentShader, vk::AccessFlagBits2::eShaderSampledRead, range);
+					vk::ImageLayout::eShaderReadOnlyOptimal, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+					vk::AccessFlagBits2::eColorAttachmentWrite, vk::PipelineStageFlagBits2::eFragmentShader,
+					vk::AccessFlagBits2::eShaderSampledRead, range);
 
 				for (uint32_t layer = 0; layer < m_Impl->PassViewCount; layer++)
 					attachment.LayoutAt(m_Impl->PassMip, m_Impl->PassLayer + layer) = vk::ImageLayout::eShaderReadOnlyOptimal;
@@ -242,7 +252,8 @@ namespace Timefall::RHI
 
 				TransitionImage(m_Impl->Cmd, depth.Image, depth.LayoutAt(m_Impl->PassMip, m_Impl->PassLayer),
 					vk::ImageLayout::eShaderReadOnlyOptimal, vk::PipelineStageFlagBits2::eLateFragmentTests,
-					vk::AccessFlagBits2::eDepthStencilAttachmentWrite, vk::PipelineStageFlagBits2::eFragmentShader, vk::AccessFlagBits2::eShaderSampledRead, range);
+					vk::AccessFlagBits2::eDepthStencilAttachmentWrite, vk::PipelineStageFlagBits2::eFragmentShader,
+					vk::AccessFlagBits2::eShaderSampledRead, range);
 
 				for (uint32_t layer = 0; layer < m_Impl->PassViewCount; layer++)
 					depth.LayoutAt(m_Impl->PassMip, m_Impl->PassLayer + layer) = vk::ImageLayout::eShaderReadOnlyOptimal;
@@ -390,7 +401,12 @@ namespace Timefall::RHI
 			.dstOffset = {0, 0, 0},
 			.extent = {s.Width, s.Height, 1}};
 
-		m_Impl->Cmd.copyImage2({.srcImage = s.Image, .srcImageLayout = vk::ImageLayout::eTransferSrcOptimal, .dstImage = d.Image, .dstImageLayout = vk::ImageLayout::eTransferDstOptimal, .regionCount = 1, .pRegions = &region});
+		m_Impl->Cmd.copyImage2({.srcImage = s.Image,
+			.srcImageLayout = vk::ImageLayout::eTransferSrcOptimal,
+			.dstImage = d.Image,
+			.dstImageLayout = vk::ImageLayout::eTransferDstOptimal,
+			.regionCount = 1,
+			.pRegions = &region});
 
 		TransitionImage(m_Impl->Cmd, s.Image, vk::ImageLayout::eTransferSrcOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
 			vk::PipelineStageFlagBits2::eCopy, vk::AccessFlagBits2::eTransferRead, vk::PipelineStageFlagBits2::eFragmentShader,
@@ -466,7 +482,15 @@ namespace Timefall::RHI
 			vk::AccessFlagBits2::eShaderSampledRead, range);
 		s.LayoutAt(region.Mip, region.Layer) = vk::ImageLayout::eShaderReadOnlyOptimal;
 
-		const vk::BufferMemoryBarrier2 toHost{.srcStageMask = vk::PipelineStageFlagBits2::eCopy, .srcAccessMask = vk::AccessFlagBits2::eTransferWrite, .dstStageMask = vk::PipelineStageFlagBits2::eHost, .dstAccessMask = vk::AccessFlagBits2::eHostRead, .srcQueueFamilyIndex = vk::QueueFamilyIgnored, .dstQueueFamilyIndex = vk::QueueFamilyIgnored, .buffer = dst.m_Impl->Buffer, .offset = dstOffset, .size = bytes};
+		const vk::BufferMemoryBarrier2 toHost{.srcStageMask = vk::PipelineStageFlagBits2::eCopy,
+			.srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+			.dstStageMask = vk::PipelineStageFlagBits2::eHost,
+			.dstAccessMask = vk::AccessFlagBits2::eHostRead,
+			.srcQueueFamilyIndex = vk::QueueFamilyIgnored,
+			.dstQueueFamilyIndex = vk::QueueFamilyIgnored,
+			.buffer = dst.m_Impl->Buffer,
+			.offset = dstOffset,
+			.size = bytes};
 		m_Impl->Cmd.pipelineBarrier2({.bufferMemoryBarrierCount = 1, .pBufferMemoryBarriers = &toHost});
 
 		return true;
@@ -558,13 +582,12 @@ namespace Timefall::RHI
 
 		// mip 0 arrives from whatever last wrote it (an attachment write, an upload); the rest of the
 		// chain is transfer-only, so the source sync has to come from the layout each level sits in
-		const auto transition = [&](uint32_t mip, vk::ImageLayout newLayout, vk::AccessFlags2 dstAccess)
-		{
+		const auto transition = [&](uint32_t mip, vk::ImageLayout newLayout, vk::AccessFlags2 dstAccess) {
 			const vk::ImageLayout oldLayout = impl.LayoutAt(mip, 0);
 			const auto [srcStage, srcAccess] = LayoutSourceSync(oldLayout);
 
-			TransitionImage(m_Impl->Cmd, impl.Image, oldLayout, newLayout, srcStage, srcAccess,
-				vk::PipelineStageFlagBits2::eAllTransfer, dstAccess, {impl.Aspect, mip, 1, 0, layers});
+			TransitionImage(m_Impl->Cmd, impl.Image, oldLayout, newLayout, srcStage, srcAccess, vk::PipelineStageFlagBits2::eAllTransfer,
+				dstAccess, {impl.Aspect, mip, 1, 0, layers});
 
 			for (uint32_t layer = 0; layer < layers; layer++)
 				impl.LayoutAt(mip, layer) = newLayout;
@@ -680,6 +703,10 @@ namespace Timefall::RHI
 		FrameAllocator::BeginFrame((uint32_t)(m_Impl->Frames.FrameValue() % FRAMES_IN_FLIGHT));
 		VulkanBindings::BeginFrame((uint32_t)(m_Impl->Frames.FrameValue() % FRAMES_IN_FLIGHT));
 
+		// Refreshes VMA's budget from VK_EXT_memory_budget; without it the numbers go stale between allocations
+		vmaSetCurrentFrameIndex(ctx.GetAllocator(), (uint32_t)m_Impl->Frames.FrameValue());
+		GPUMemoryTracker::OnFrame();
+
 		(void)frame.Cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
 
 		m_Impl->ImageIndex = imageIndex;
@@ -778,8 +805,7 @@ namespace Timefall::RHI
 		list.m_Impl = &impl;
 
 		VulkanUploadContext::Begin();
-		VulkanUploadContext::Record([&](vk::CommandBuffer cmd)
-		{
+		VulkanUploadContext::Record([&](vk::CommandBuffer cmd) {
 			impl.Cmd = cmd;
 			fn(list);
 		});

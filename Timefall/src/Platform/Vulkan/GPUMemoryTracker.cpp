@@ -10,16 +10,30 @@ namespace Timefall
 {
 	namespace
 	{
+		struct LedgerEntry
+		{
+			uint64_t Bytes = 0;
+			bool Spilled = false;
+		};
+
 		struct CategoryLedger
 		{
-			std::unordered_map<uint32_t, uint64_t> Allocations;
+			std::unordered_map<uint32_t, LedgerEntry> Allocations;
 			uint64_t TotalBytes = 0;
 		};
 
 		std::mutex s_Mutex;
 		CategoryLedger s_Ledgers[(size_t)GPUMemCategory::Count];
+		uint64_t s_SpilledBytes = 0;
+		uint32_t s_SpilledCount = 0;
+		bool s_OverBudget = false;
 
-		constexpr const char* s_PlotNames[] = {"VRAM Textures", "VRAM Buffers", "VRAM Framebuffers"};
+		constexpr const char* s_PlotNames[] = {"GPU Allocations Textures", "GPU Allocations Buffers", "GPU Allocations Framebuffers"};
+
+		double ToMiB(uint64_t bytes)
+		{
+			return (double)bytes / (1024.0 * 1024.0);
+		}
 
 		void EmitPlots()
 		{
@@ -29,17 +43,34 @@ namespace Timefall
 				TF_PROFILE_PLOT(s_PlotNames[i], (int64_t)s_Ledgers[i].TotalBytes);
 				total += s_Ledgers[i].TotalBytes;
 			}
-			TF_PROFILE_PLOT("VRAM Total", (int64_t)total);
+			TF_PROFILE_PLOT("GPU Allocations Total", (int64_t)total);
+		}
+
+		void RemoveSpill(const LedgerEntry& entry)
+		{
+			if (!entry.Spilled)
+				return;
+
+			s_SpilledBytes -= entry.Bytes;
+			s_SpilledCount--;
 		}
 	}
 
-	void GPUMemoryTracker::Track(GPUMemCategory category, uint32_t id, uint64_t bytes)
+	void GPUMemoryTracker::Track(GPUMemCategory category, uint32_t id, uint64_t bytes, bool spilled)
 	{
 		std::scoped_lock lock(s_Mutex);
 		CategoryLedger& ledger = s_Ledgers[(size_t)category];
-		auto [it, inserted] = ledger.Allocations.try_emplace(id, 0);
-		ledger.TotalBytes += bytes - it->second;
-		it->second = bytes;
+		LedgerEntry& entry = ledger.Allocations[id];
+		ledger.TotalBytes += bytes - entry.Bytes;
+		RemoveSpill(entry);
+
+		entry = {.Bytes = bytes, .Spilled = spilled};
+		if (spilled)
+		{
+			s_SpilledBytes += bytes;
+			s_SpilledCount++;
+		}
+
 		EmitPlots();
 	}
 
@@ -49,21 +80,53 @@ namespace Timefall
 		CategoryLedger& ledger = s_Ledgers[(size_t)category];
 		if (auto it = ledger.Allocations.find(id); it != ledger.Allocations.end())
 		{
-			ledger.TotalBytes -= it->second;
+			ledger.TotalBytes -= it->second.Bytes;
+			RemoveSpill(it->second);
 			ledger.Allocations.erase(it);
 			EmitPlots();
 		}
 	}
 
-	void GPUMemoryTracker::GetUsage(uint64_t& usedBytes, uint64_t& budgetBytes)
+	void GPUMemoryTracker::OnFrame()
 	{
-		VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
-		vmaGetHeapBudgets(VulkanContext::Get().GetAllocator(), budgets);
+		uint64_t used = 0, budget = 0;
+		GetVramBudget(used, budget);
 
+		TF_PROFILE_PLOT("VRAM Usage", (int64_t)used);
+		TF_PROFILE_PLOT("VRAM Budget", (int64_t)budget);
+
+		const bool over = used > budget;
+		if (over == s_OverBudget)
+			return;
+
+		s_OverBudget = over;
+		if (over)
+			TF_CORE_WARN("VRAM over budget: {0:.1f} / {1:.1f} MiB - new allocations may land in system RAM and resident ones may be "
+						 "evicted",
+				ToMiB(used), ToMiB(budget));
+		else
+			TF_CORE_INFO("VRAM back under budget: {0:.1f} / {1:.1f} MiB", ToMiB(used), ToMiB(budget));
+	}
+
+	void GPUMemoryTracker::GetVramBudget(uint64_t& usedBytes, uint64_t& budgetBytes)
+	{
 		usedBytes = budgetBytes = 0;
-		const auto& props = VulkanContext::Get().GetPhysicalDevice().getMemoryProperties2().memoryProperties;
-		for (uint32_t i = 0; i < props.memoryHeapCount; i++)
+
+		const VmaAllocator allocator = VulkanContext::Get().GetAllocator();
+		if (!allocator)
+			return;
+
+		VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
+		vmaGetHeapBudgets(allocator, budgets);
+
+		const VkPhysicalDeviceMemoryProperties* props = nullptr;
+		vmaGetMemoryProperties(allocator, &props);
+
+		for (uint32_t i = 0; i < props->memoryHeapCount; i++)
 		{
+			if (!(props->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT))
+				continue;
+
 			usedBytes += budgets[i].usage;
 			budgetBytes += budgets[i].budget;
 		}
@@ -82,5 +145,17 @@ namespace Timefall
 		for (const CategoryLedger& ledger : s_Ledgers)
 			total += ledger.TotalBytes;
 		return total;
+	}
+
+	uint64_t GPUMemoryTracker::GetSpilledBytes()
+	{
+		std::scoped_lock lock(s_Mutex);
+		return s_SpilledBytes;
+	}
+
+	uint32_t GPUMemoryTracker::GetSpilledCount()
+	{
+		std::scoped_lock lock(s_Mutex);
+		return s_SpilledCount;
 	}
 }

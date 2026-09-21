@@ -30,6 +30,8 @@ namespace Timefall
 		bool SupportsSmoothLines() const { return m_SmoothLinesAvailable; }
 		float ClampLineWidth(float width) const;
 
+		bool IsDeviceLocalMemoryType(uint32_t memoryTypeIndex) const;
+
 		const RHI::Limits& GetLimits() const { return m_Limits; }
 		bool IsDebugEnabled() const { return m_DebugEnabled; }
 
@@ -58,6 +60,7 @@ namespace Timefall
 	private:
 		bool m_DebugEnabled = true;
 		bool m_Robustness2Avaiable = false;
+		bool m_MemoryBudgetAvailable = false;
 		bool m_WideLinesAvailable = false;
 		bool m_SmoothLinesAvailable = false;
 		float m_LineWidthRange[2]{1.0f, 1.0f};

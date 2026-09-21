@@ -88,11 +88,16 @@ namespace Timefall::RHI
 		VulkanContext::Get().SetObjectName(impl.Buffer, name);
 		vmaSetAllocationName(VulkanContext::Get().GetAllocator(), impl.Allocation, name.c_str());
 
+		// Host-memory types are skipped: those buffers belong in system RAM
+		const bool spilled = desc.Memory == MemoryType::DeviceLocal && !VulkanContext::Get().IsDeviceLocalMemoryType(allocated.memoryType);
+		if (spilled)
+			TF_CORE_WARN("'{0}' ({1:.1f} MiB) landed in system RAM - VRAM is full", name, (double)allocated.size / (1024.0 * 1024.0));
+
 		impl.TrackerId = s_NextTrackerID++;
 
 		// allocated.size, not desc.Size: VMA may pad past the requested size, and that padding is
 		// real VRAM. impl.Size stays the requested size - copies and writes respect the resource bound.
-		GPUMemoryTracker::Track(GPUMemCategory::Buffers, impl.TrackerId, allocated.size);
+		GPUMemoryTracker::Track(GPUMemCategory::Buffers, impl.TrackerId, allocated.size, spilled);
 
 		return buffer;
 	}

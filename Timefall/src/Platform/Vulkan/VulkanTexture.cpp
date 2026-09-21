@@ -326,7 +326,8 @@ namespace Timefall::RHI
 		auto makeView = [&](vk::Format viewFormat, std::string_view suffix) -> vk::ImageView {
 			auto view = VulkanContext::Get().GetDevice().createImageView({.image = impl.Image,
 				.viewType = ToVkImageViewType(impl.Dim),
-				.format = viewFormat, .subresourceRange = {impl.Aspect, 0, impl.MipLevels, 0, impl.ArrayLayers}});
+				.format = viewFormat,
+				.subresourceRange = {impl.Aspect, 0, impl.MipLevels, 0, impl.ArrayLayers}});
 
 			if (!view)
 			{
@@ -342,8 +343,13 @@ namespace Timefall::RHI
 		if (wantsSRGBView)
 			impl.SRGBView = makeView(srgbFormat, "SRGBView");
 
+		const bool spilled = !VulkanContext::Get().IsDeviceLocalMemoryType(allocated.memoryType);
+		if (spilled)
+			TF_CORE_WARN("'{0}' ({1:.1f} MiB) landed in system RAM - VRAM is full", name, (double)allocated.size / (1024.0 * 1024.0));
+
 		impl.TrackerId = s_NextTrackerId++;
-		GPUMemoryTracker::Track(isAttachment ? GPUMemCategory::Framebuffers : GPUMemCategory::Textures, impl.TrackerId, allocated.size);
+		GPUMemoryTracker::Track(
+			isAttachment ? GPUMemCategory::Framebuffers : GPUMemCategory::Textures, impl.TrackerId, allocated.size, spilled);
 
 		if (isAttachment)
 			return texture;
@@ -463,7 +469,8 @@ namespace Timefall::RHI
 			return true;
 		}
 
-		if (!VulkanUploadContext::UploadImage(impl.Image, impl.Width, impl.Height, BytesPerPixel(impl.PixelFormat), data, size, impl.ArrayLayers))
+		if (!VulkanUploadContext::UploadImage(
+				impl.Image, impl.Width, impl.Height, BytesPerPixel(impl.PixelFormat), data, size, impl.ArrayLayers))
 			return false;
 
 		if (impl.MipLevels == 1)
@@ -486,7 +493,8 @@ namespace Timefall::RHI
 			return true;
 		}
 
-		RecordMipChain(impl.Image, impl.Format, impl.Width, impl.Height, impl.MipLevels, vk::ImageLayout::eTransferDstOptimal, impl.ArrayLayers);
+		RecordMipChain(
+			impl.Image, impl.Format, impl.Width, impl.Height, impl.MipLevels, vk::ImageLayout::eTransferDstOptimal, impl.ArrayLayers);
 		return true;
 	}
 
@@ -502,22 +510,14 @@ namespace Timefall::RHI
 				[image = m_Impl->Image, view = m_Impl->View, srgbView = m_Impl->SRGBView, allocation = m_Impl->Allocation,
 					uiHandle = m_Impl->UIHandle, uiDestroy = m_Impl->UIHandleDestroy, bindless = m_Impl->BindlessIndex,
 					bindlessSRGB = m_Impl->BindlessSRGBIndex, subViews = std::move(m_Impl->SubresourceViews),
-					arrayViews = std::move(m_Impl->ArrayViews),
-					dim = m_Impl->Dim]() {
-
+					arrayViews = std::move(m_Impl->ArrayViews), dim = m_Impl->Dim]() {
 					switch (dim)
 					{
-						case Dimension::Cube:
-							VulkanBindlessTable::ReleaseCube(bindless);
-							break;
+						case Dimension::Cube: VulkanBindlessTable::ReleaseCube(bindless); break;
 
-						case Dimension::CubeArray:
-							VulkanBindlessTable::ReleaseCubeArray(bindless);
-							break;
+						case Dimension::CubeArray: VulkanBindlessTable::ReleaseCubeArray(bindless); break;
 
-						case Dimension::Tex2DArray:
-							VulkanBindlessTable::ReleaseArray(bindless);
-							break;
+						case Dimension::Tex2DArray: VulkanBindlessTable::ReleaseArray(bindless); break;
 
 						default:
 							VulkanBindlessTable::Release(bindless);

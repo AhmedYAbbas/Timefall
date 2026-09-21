@@ -170,6 +170,13 @@ namespace Timefall
 		return std::clamp(clamped, m_LineWidthRange[0], m_LineWidthRange[1]);
 	}
 
+	bool VulkanContext::IsDeviceLocalMemoryType(uint32_t memoryTypeIndex) const
+	{
+		VkMemoryPropertyFlags flags = 0;
+		vmaGetMemoryTypeProperties(m_Allocator, memoryTypeIndex, &flags);
+		return (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
+	}
+
 	void VulkanContext::SetObjectName(uint64_t handle, vk::ObjectType type, const char* name) const
 	{
 		if (!m_DebugEnabled || !m_Device)
@@ -217,8 +224,13 @@ namespace Timefall
 	{
 		auto available = m_PhysicalDevice.enumerateDeviceExtensionProperties();
 		if (available)
-			m_Robustness2Avaiable = std::ranges::any_of(
-				*available, [](const auto& e) { return std::string_view(e.extensionName) == vk::EXTRobustness2ExtensionName; });
+		{
+			auto has = [&](std::string_view name) {
+				return std::ranges::any_of(*available, [name](const auto& e) { return std::string_view(e.extensionName) == name; });
+			};
+			m_Robustness2Avaiable = has(vk::EXTRobustness2ExtensionName);
+			m_MemoryBudgetAvailable = has(vk::EXTMemoryBudgetExtensionName);
+		}
 
 		const auto& supported = m_PhysicalDevice.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features,
 			vk::PhysicalDeviceVulkan12Features, vk::PhysicalDeviceVulkan13Features, vk::PhysicalDeviceVulkan14Features>();
@@ -232,17 +244,14 @@ namespace Timefall
 		const std::pair<vk::Bool32, const char*> required[]{{s11.shaderDrawParameters, "shaderDrawParameters"},
 			{s12.timelineSemaphore, "timelineSemaphore"}, {s14.hostImageCopy, "hostImageCopy"}, {s14.maintenance5, "maintenance5"},
 			{s14.maintenance6, "maintenance6"}, {s13.maintenance4, "maintenance4"}, {s13.dynamicRendering, "dynamicRendering"},
-			{s13.synchronization2, "synchronization2"},
-			{s13.shaderDemoteToHelperInvocation, "shaderDemoteToHelperInvocation"},
-			{s12.descriptorIndexing, "descriptorIndexing"},
-			{s12.runtimeDescriptorArray, "runtimeDescriptorArray"},
+			{s13.synchronization2, "synchronization2"}, {s13.shaderDemoteToHelperInvocation, "shaderDemoteToHelperInvocation"},
+			{s12.descriptorIndexing, "descriptorIndexing"}, {s12.runtimeDescriptorArray, "runtimeDescriptorArray"},
 			{s12.descriptorBindingPartiallyBound, "descriptorBindingPartiallyBound"},
 			{s12.descriptorBindingVariableDescriptorCount, "descriptorBindingVariableDescriptorCount"},
 			{s12.descriptorBindingSampledImageUpdateAfterBind, "descriptorBindingSampledImageUpdateAfterBind"},
 			{s12.shaderSampledImageArrayNonUniformIndexing, "shaderSampledImageArrayNonUniformIndexing"},
-			{s12.bufferDeviceAddress, "bufferDeviceAddress"},
-			{sBase.samplerAnisotropy, "samplerAnisotropy"}, {sBase.independentBlend, "independentBlend"},
-			{sBase.imageCubeArray, "imageCubeArray"}};
+			{s12.bufferDeviceAddress, "bufferDeviceAddress"}, {sBase.samplerAnisotropy, "samplerAnisotropy"},
+			{sBase.independentBlend, "independentBlend"}, {sBase.imageCubeArray, "imageCubeArray"}};
 
 		for (const auto& [ok, name] : required)
 			if (!ok)
@@ -286,13 +295,15 @@ namespace Timefall
 		constexpr float priority = 1.0f;
 		const vk::DeviceQueueCreateInfo queue{.queueFamilyIndex = m_GraphicsQueueFamily, .queueCount = 1, .pQueuePriorities = &priority};
 
-		const char* deviceExtensions[]{vk::KHRSwapchainExtensionName};
+		std::vector<const char*> deviceExtensions{vk::KHRSwapchainExtensionName};
+		if (m_MemoryBudgetAvailable)
+			deviceExtensions.push_back(vk::EXTMemoryBudgetExtensionName);
 
 		auto device = m_PhysicalDevice.createDevice({.pNext = &features2,
 			.queueCreateInfoCount = 1,
 			.pQueueCreateInfos = &queue,
-			.enabledExtensionCount = (uint32_t)std::size(deviceExtensions),
-			.ppEnabledExtensionNames = deviceExtensions,
+			.enabledExtensionCount = (uint32_t)deviceExtensions.size(),
+			.ppEnabledExtensionNames = deviceExtensions.data(),
 			.pEnabledFeatures = nullptr});
 
 		if (!device)
@@ -329,7 +340,11 @@ namespace Timefall
 		fns.vkGetDeviceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr;
 		fns.vkGetPhysicalDeviceMemoryProperties2KHR = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceMemoryProperties2;
 
-		const VmaAllocatorCreateInfo info{.flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT,
+		VmaAllocatorCreateFlags flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+		if (m_MemoryBudgetAvailable)
+			flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
+
+		const VmaAllocatorCreateInfo info{.flags = flags,
 			.physicalDevice = m_PhysicalDevice,
 			.device = m_Device,
 			.pVulkanFunctions = &fns,
@@ -339,13 +354,16 @@ namespace Timefall
 		if (vmaCreateAllocator(&info, &m_Allocator) != VK_SUCCESS)
 			return std::unexpected("vmaCreateAllocator failed");
 
-		TF_CORE_INFO("VMA allocator created");
+		TF_CORE_INFO("VMA allocator created - VRAM budget {0}",
+			m_MemoryBudgetAvailable ? "reported by the driver (VK_EXT_memory_budget)"
+									: "estimated by VMA (VK_EXT_memory_budget unavailable)");
 		return {};
 	}
 
 	void VulkanContext::QueryLimits()
 	{
-		auto chain = m_PhysicalDevice.getProperties2<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceDescriptorIndexingProperties, vk::PhysicalDeviceMultiviewProperties, vk::PhysicalDeviceDriverProperties>();
+		auto chain = m_PhysicalDevice.getProperties2<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceDescriptorIndexingProperties,
+			vk::PhysicalDeviceMultiviewProperties, vk::PhysicalDeviceDriverProperties>();
 
 		const auto& props = chain.get<vk::PhysicalDeviceProperties2>().properties;
 		const auto& di = chain.get<vk::PhysicalDeviceDescriptorIndexingProperties>();
