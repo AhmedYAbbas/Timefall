@@ -4,16 +4,22 @@ Timefall is a work-in-progress 2D/3D game engine with an editor and C# scripting
 
 ## Current Status
 
-Timefall has grown from a bare-bones 2D renderer into a full forward 3D PBR pipeline with shadows, IBL, an entity-component scene system, C# scripting, 2D physics, an asset pipeline, and an in-editor profiler.
+Timefall has grown from a bare-bones 2D renderer into a Vulkan 1.4 forward PBR renderer with shadows, IBL and golden-image regression tests, an entity-component scene system, C# scripting, 2D physics, an asset pipeline, and an in-editor profiler. The renderer moved from OpenGL to Vulkan in August and September 2026; the last OpenGL version is tagged [`opengl-final`](../../tree/opengl-final).
 
-### Renderer
+### Renderer (Vulkan 1.4)
 
-- **Forward 3D PBR renderer** (`Renderer3D`) with metallic-roughness Cook-Torrance direct lighting (GGX/Smith/Schlick), energy compensation, geometric specular anti-aliasing, normal mapping, and an emissive term.
-- **Image-based lighting**: HDR equirectangular environment maps baked to cubemaps, GGX-prefiltered specular + diffuse irradiance convolution, and a skybox pass, driven by a `SkyLightComponent`.
-- **Shadows** for all three light types: cascaded shadow maps for the directional sun (up to 4 cascades, configurable resolution/split/blend), spot light shadows, and point light (cubemap) shadows — each with both hard and PCSS soft-shadow modes, plus a demand-sized shadow atlas.
-- **HDR pipeline**: RGBA16F framebuffer with a tonemap/exposure resolve pass (Reinhard, ReinhardExtended, Hable, ACES Narkowicz/Hill, AgX, Khronos PBR Neutral).
-- **Transparency**: alpha-mode blending with a sorted transparent pass, and physically-based inverse-square light falloff.
-- **2D batch renderer** (`Renderer2D`) for quads, circles, lines, and MSDF text rendering, alongside the 3D path.
+- **RHI:** backend-agnostic `RenderDevice`, `CommandList`, `GpuBuffer`, `Texture`, `RenderTarget` and `GraphicsPipeline` in `Timefall/RHI`, with the Vulkan implementation in `Platform/Vulkan`.
+- **Frame model:** frames in flight on a frame ring with a rising frame value; deferred destruction and GPU readback both retire on that clock.
+- **Memory:** VMA for buffers and textures, a per-frame bump allocator for streaming data, a staging ring for uploads, GPU mip generation, per-subresource image layout tracking.
+- **Binding model:** one shared pipeline layout prefix (per-frame uniforms, per-pass uniforms, bindless textures and cube arrays), fixed sampler slots including a comparison sampler, push constants and buffer device addresses for per-draw data.
+- **Shaders:** Slang compiled to SPIR-V with reflection, pipelines built from reflection, a content-hashed SPIR-V cache, hot reload, and shader validation during the MSBuild pass.
+- **Lighting:** metallic-roughness Cook-Torrance PBR (GGX/Smith/Schlick) with energy compensation and geometric specular anti-aliasing; an RGBA16F HDR target resolved with Reinhard, Hable, ACES, AgX or Khronos PBR Neutral; GPU-baked IBL (skybox, irradiance and prefiltered cubes) cached in `.tfenv` files.
+- **Shadows:** cascaded sun shadows in one multiview pass, a spot shadow atlas, a point shadow cube array, each with hard or PCSS filtering using hardware comparison taps.
+- **2D:** batched quads, circles, lines and MSDF text on bindless textures, alongside the 3D path.
+
+### Regression testing
+
+`Timefall-Editor --regression` renders a test case (scene, resolution, warm-up and timing frames), reads the frame back, compares it with a committed golden image (per-pixel threshold, maximum differing fraction, PSNR, a diff image) and checks renderer counters such as draw calls and triangles. It exits with a status code. Sponza is the first case.
 
 ### Scene & ECS
 
@@ -37,7 +43,7 @@ A full editor built on Dear ImGui: scene hierarchy and inspector, content browse
 
 ### Profiling
 
-Tracy-based CPU and GPU profiling (`TF_PROFILE_*` macros wrapping a first-party Tracy fork), with RAM and per-category VRAM tracking, integrated into the editor's profiler panel alongside `Renderer3D` frame statistics.
+Tracy-based CPU and GPU profiling (`TF_PROFILE_*` macros wrapping a first-party Tracy fork, with calibrated Vulkan GPU zones), RenderDoc in-app capture, and RAM and per-category VRAM tracking, integrated into the editor's profiler panel alongside `Renderer3D` frame statistics.
 
 ## Getting Started
 
@@ -51,10 +57,16 @@ git clone --recursive https://github.com/AhmedYAbbas/Timefall
 
 If already cloned non-recursively, run `git submodule update --init` to pull in the submodules.
 
-**2. Generate project files:**
+**2. Install the Vulkan SDK:**
+
+Run [`scripts/Setup-Vulkan.bat`](scripts/Setup-Vulkan.bat). It installs or verifies the pinned Vulkan SDK, which also ships Slang.
+
+Large test assets (Sponza's textures, environment maps) are stored with Git LFS; run `git lfs install` before cloning to get them.
+
+**3. Generate project files:**
 
 Run [`scripts/Win-GenProjects.bat`](scripts/Win-GenProjects.bat) to generate the Visual Studio solution (`Timefall.slnx`) via premake. Re-run it any time premake scripts change or files are added/removed.
 
-**3. Build:**
+**4. Build:**
 
 Open `Timefall.slnx` and build the `Timefall-Editor` startup project (Debug/Release/Dist configurations).
