@@ -4,7 +4,7 @@ Timefall is a work-in-progress 2D/3D game engine with an editor and C# scripting
 
 ## Current Status
 
-Timefall has grown from a bare-bones 2D renderer into a Vulkan 1.4 forward PBR renderer with shadows, IBL and golden-image regression tests, an entity-component scene system, C# scripting, 2D physics, an asset pipeline, and an in-editor profiler. The renderer moved from OpenGL to Vulkan in August and September 2026; the last OpenGL version is tagged [`opengl-final`](../../tree/opengl-final).
+Timefall has grown from a bare-bones 2D renderer into a Vulkan 1.4 forward PBR renderer with shadows, IBL and golden-image regression tests, an entity-component scene system, C# scripting, 2D physics, an asset pipeline, and an in-editor profiler. The renderer moved from OpenGL to Vulkan in August and September 2026; the last OpenGL version is commit [`ab4aa35`](../../tree/ab4aa35b7ad5946150e01ee2487ad33624b1b8dc).
 
 ### Renderer (Vulkan 1.4)
 
